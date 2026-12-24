@@ -3,7 +3,8 @@
 ## Entorno y comandos principales
 - Gestor de paquetes y entorno: `uv` (Python 3.11+, configurado con `.venv` local; sin dependencias externas en tiempo de ejecución).
 - Sincronizar entorno: `uv sync`
-- Ejecutar pruebas: `uv run pytest -v`
+- Ejecutar verificación sin dependencias (CI / Harness): `python harness.py`
+- Ejecutar pruebas con `pytest`: `uv run pytest -v`
 - Ejecutar CLI:
   - `uv run divisora-gastos -f examples/viaje_amigos.json`
   - `uv run divisora-gastos -f examples/viaje_amigos.json --json`

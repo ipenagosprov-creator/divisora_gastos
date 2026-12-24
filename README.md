@@ -85,7 +85,15 @@ uv run divisora-gastos -f examples/viaje_amigos.json --json
    - `0`: cálculo exitoso.
    - `2`: error de validación o argumentos inválidos (mensaje descriptivo en `stderr`).
 
-## Pruebas
+## Pruebas y verificación
+
+Sin dependencias externas (usado en CI / GitHub Actions):
+
+```bash
+python harness.py
+```
+
+Con `uv` y `pytest`:
 
 ```bash
 uv run pytest -v
