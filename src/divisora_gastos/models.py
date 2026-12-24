@@ -1,9 +1,18 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
+METODOS_PAGO_VALIDOS = ("efectivo", "transferencia", "ambos")
+
 
 class ExpenseValidationError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class PaymentInfo:
+    metodo: str
+    banco: str | None = None
+    cuenta: str | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,9 @@ class PersonSummary:
     pagado: Decimal
     le_corresponde: Decimal
     saldo_neto: Decimal
+    metodo_pago: str
+    banco: str | None = None
+    cuenta: str | None = None
 
     @property
     def estado(self) -> str:
@@ -49,12 +61,16 @@ class Transfer:
     de: str
     para: str
     monto: Decimal
+    metodo_pago: str
+    banco: str | None = None
+    cuenta: str | None = None
 
 
 @dataclass(frozen=True)
 class SettlementResult:
     moneda: str
     participantes: tuple[str, ...]
+    metodos_pago: dict[str, PaymentInfo]
     total_gastos: Decimal
     cuadra: bool
     desglose_gastos: tuple[ExpenseBreakdown, ...]

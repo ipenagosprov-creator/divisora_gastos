@@ -39,6 +39,10 @@ class TestCLI(unittest.TestCase):
         self.assertIn("Excluidos: Sofía", out)
         self.assertIn("Ajuste centavos: Luis absorbe +$0.01 MXN", out)
         self.assertIn("CUADRA: SÍ", out)
+        self.assertIn(
+            "Método: Efectivo o transferencia bancaria | Banco: BBVA | Cuenta (CLABE): 012180001234567890",
+            out,
+        )
         self.assertEqual(err, "")
 
     def test_cli_archivo_json_salida_json(self) -> None:
@@ -51,6 +55,14 @@ class TestCLI(unittest.TestCase):
         self.assertTrue(datos["cuadra"])
         self.assertEqual(datos["total_gastos"], 950.0)
         self.assertEqual(datos["participantes"], ["Ana", "Luis", "Carlos", "Sofía"])
+        self.assertEqual(
+            datos["metodos_pago"]["Ana"],
+            {"metodo": "ambos", "banco": "BBVA", "cuenta": "012180001234567890"},
+        )
+        self.assertEqual(
+            datos["metodos_pago"]["Carlos"],
+            {"metodo": "efectivo", "banco": None, "cuenta": None},
+        )
 
         saldos = {item["nombre"]: item["saldo_neto"] for item in datos["resumen_personas"]}
         self.assertEqual(
@@ -65,12 +77,23 @@ class TestCLI(unittest.TestCase):
 
         pagos_totales = round(sum(t["monto"] for t in datos["transferencias"]), 2)
         self.assertEqual(pagos_totales, 291.67)
+        for transferencia in datos["transferencias"]:
+            self.assertEqual(transferencia["para"], "Ana")
+            self.assertEqual(transferencia["metodo_pago"], "ambos")
+            self.assertEqual(transferencia["banco"], "BBVA")
+            self.assertEqual(transferencia["cuenta"], "012180001234567890")
 
     def test_cli_argumentos_consola_con_exclusiones_y_subconjunto(self) -> None:
         codigo, out, _ = self._ejecutar_cli(
             [
                 "-p",
                 "Ana,Luis,Carlos",
+                "-c",
+                "Ana:ambos:BBVA:012180001234567890",
+                "-c",
+                "Luis:transferencia:Banorte:072180009876543210",
+                "-c",
+                "Carlos:efectivo",
                 "-g",
                 "Ana:100:Tacos",
                 "-g",
@@ -96,13 +119,49 @@ class TestCLI(unittest.TestCase):
         cuotas_gasto_3 = datos["desglose_gastos"][2]["cuotas"]
         self.assertEqual(cuotas_gasto_3, {"Ana": 30.0, "Carlos": 30.0})
 
+        por_acreedor = {t["para"]: t for t in datos["transferencias"]}
+        self.assertEqual(por_acreedor["Luis"]["metodo_pago"], "transferencia")
+        self.assertEqual(por_acreedor["Luis"]["banco"], "Banorte")
+        self.assertEqual(por_acreedor["Luis"]["cuenta"], "072180009876543210")
+
+    def test_cli_reporte_texto_efectivo_y_transferencia(self) -> None:
+        codigo, out, err = self._ejecutar_cli(
+            [
+                "-g",
+                "Ana:200:Comida:entre=Ana,Luis,Carlos",
+                "-g",
+                "Luis:200:Bebidas:entre=Ana,Luis,Carlos",
+                "-c",
+                "Ana:efectivo",
+                "-c",
+                "Luis:transferencia:Nu México:638180001234567890",
+                "-c",
+                "Carlos:efectivo",
+            ]
+        )
+        self.assertEqual(codigo, CODIGO_EXITO)
+        self.assertEqual(err, "")
+        self.assertIn("Método: Efectivo", out)
+        self.assertIn(
+            "Método: Transferencia bancaria | Banco: Nu México | Cuenta (CLABE): 638180001234567890",
+            out,
+        )
+
     def test_cli_lectura_desde_stdin(self) -> None:
         payload = json.dumps(
             {
+                "metodos_pago": {
+                    "Ana": {
+                        "metodo": "transferencia",
+                        "banco": "BBVA",
+                        "cuenta": "012180001234567890",
+                    },
+                    "Luis": {"metodo": "efectivo"},
+                },
                 "gastos": [
                     {"pagado_por": "Ana", "monto": "100.00", "concepto": "Pizza"},
                     {"pagado_por": "Luis", "monto": 50, "excluir": ["Ana"]},
-                ]
+                ],
             }
         )
         codigo, out, _ = self._ejecutar_cli(["-f", "-", "--json"], stdin_texto=payload)
@@ -112,6 +171,9 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(datos["participantes"], ["Ana", "Luis"])
         self.assertEqual(datos["total_gastos"], 150.0)
         self.assertTrue(datos["cuadra"])
+        self.assertEqual(datos["transferencias"][0]["para"], "Ana")
+        self.assertEqual(datos["transferencias"][0]["banco"], "BBVA")
+        self.assertEqual(datos["transferencias"][0]["cuenta"], "012180001234567890")
 
     def test_cli_errores_retornan_codigo_2(self) -> None:
         self.assertEqual(self._ejecutar_cli([])[0], CODIGO_ERROR_VALIDACION)
@@ -120,17 +182,80 @@ class TestCLI(unittest.TestCase):
             CODIGO_ERROR_VALIDACION,
         )
         self.assertEqual(
-            self._ejecutar_cli(["-g", "FormatoInvalido"])[0],
+            self._ejecutar_cli(["-f", str(EJEMPLO_JSON), "-c", "Ana:efectivo"])[0],
+            CODIGO_ERROR_VALIDACION,
+        )
+        self.assertEqual(
+            self._ejecutar_cli(["-g", "Ana:100:Tacos"])[0],
+            CODIGO_ERROR_VALIDACION,
+        )
+        self.assertEqual(
+            self._ejecutar_cli(["-g", "FormatoInvalido", "-c", "Ana:efectivo"])[0],
+            CODIGO_ERROR_VALIDACION,
+        )
+        for cobro_invalido in (
+            "Ana",
+            "Ana:cripto",
+            "Ana:efectivo:BBVA:012180001234567890",
+            "Ana:transferencia:BBVA",
+            "Ana:transferencia:BBVA:12345",
+            "Ana:ambos::012180001234567890",
+        ):
+            with self.subTest(cobro_invalido=cobro_invalido):
+                self.assertEqual(
+                    self._ejecutar_cli(["-g", "Ana:100", "-c", cobro_invalido])[0],
+                    CODIGO_ERROR_VALIDACION,
+                )
+        self.assertEqual(
+            self._ejecutar_cli(
+                ["-g", "Ana:100", "-c", "Ana:efectivo", "-c", "Ana:efectivo"]
+            )[0],
             CODIGO_ERROR_VALIDACION,
         )
         self.assertEqual(
             self._ejecutar_cli(["-f", "-", "--json"], stdin_texto="{invalido")[0],
             CODIGO_ERROR_VALIDACION,
         )
+        self.assertEqual(
+            self._ejecutar_cli(
+                ["-f", "-"],
+                stdin_texto=json.dumps([{"pagado_por": "Ana", "monto": 10}]),
+            )[0],
+            CODIGO_ERROR_VALIDACION,
+        )
+        self.assertEqual(
+            self._ejecutar_cli(
+                ["-f", "-"],
+                stdin_texto=json.dumps({"gastos": [{"pagado_por": "Ana", "monto": 10}]}),
+            )[0],
+            CODIGO_ERROR_VALIDACION,
+        )
+        self.assertEqual(
+            self._ejecutar_cli(
+                ["-f", "-"],
+                stdin_texto=json.dumps(
+                    {
+                        "metodos_pago": {
+                            "Ana": {
+                                "metodo": "transferencia",
+                                "banco": "BBVA",
+                                "cuenta": 12180001234567890,
+                            }
+                        },
+                        "gastos": [{"pagado_por": "Ana", "monto": 10}],
+                    }
+                ),
+            )[0],
+            CODIGO_ERROR_VALIDACION,
+        )
         codigo, _, err = self._ejecutar_cli(
             ["-f", "-"],
             stdin_texto=json.dumps(
-                {"moneda": "USD", "gastos": [{"pagado_por": "Ana", "monto": 10}]}
+                {
+                    "moneda": "USD",
+                    "metodos_pago": {"Ana": {"metodo": "efectivo"}},
+                    "gastos": [{"pagado_por": "Ana", "monto": 10}],
+                }
             ),
         )
         self.assertEqual(codigo, CODIGO_ERROR_VALIDACION)
@@ -152,7 +277,15 @@ class TestCLI(unittest.TestCase):
         self.assertIn("Sofía", datos["participantes"])
 
         proceso_error = subprocess.run(
-            [sys.executable, "-m", "divisora_gastos", "-g", "Ana:-50:Error"],
+            [
+                sys.executable,
+                "-m",
+                "divisora_gastos",
+                "-g",
+                "Ana:-50:Error",
+                "-c",
+                "Ana:efectivo",
+            ],
             cwd=REPO_ROOT,
             env=self._entorno_subproceso(),
             capture_output=True,

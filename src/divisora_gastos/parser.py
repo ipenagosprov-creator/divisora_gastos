@@ -4,11 +4,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .calculator import MONEDA_MXN, normalizar_monto
-from .models import Expense, ExpenseValidationError
+from .calculator import MONEDA_MXN, normalizar_monto, validar_metodo_pago
+from .models import METODOS_PAGO_VALIDOS, Expense, ExpenseValidationError, PaymentInfo
 
-CAMPOS_RAIZ_PERMITIDOS = {"moneda", "participantes", "gastos"}
+CAMPOS_RAIZ_PERMITIDOS = {"moneda", "participantes", "metodos_pago", "gastos"}
 CAMPOS_GASTO_PERMITIDOS = {"pagado_por", "monto", "concepto", "participantes", "excluir"}
+CAMPOS_METODO_PAGO_PERMITIDOS = {"metodo", "banco", "cuenta"}
 
 
 def _validar_lista_nombres(valor: Any, contexto: str) -> tuple[str, ...]:
@@ -70,7 +71,56 @@ def _parsear_gasto_dict(item: Any, indice: int) -> Expense:
     )
 
 
-def parsear_json_texto(contenido: str) -> tuple[list[str] | None, list[Expense]]:
+def _parsear_metodos_pago_dict(valor: Any) -> dict[str, PaymentInfo]:
+    if not isinstance(valor, dict) or not valor:
+        raise ExpenseValidationError(
+            "El campo 'metodos_pago' debe ser un objeto JSON no vacío mapeado por participante."
+        )
+
+    resultado: dict[str, PaymentInfo] = {}
+    for persona_raw, item in valor.items():
+        if not isinstance(persona_raw, str) or not persona_raw.strip():
+            raise ExpenseValidationError(
+                "Las claves de 'metodos_pago' deben ser nombres de participantes no vacíos."
+            )
+        persona = persona_raw.strip()
+        if persona in resultado:
+            raise ExpenseValidationError(
+                f"Participante duplicado '{persona}' en 'metodos_pago'."
+            )
+        if not isinstance(item, dict):
+            raise ExpenseValidationError(
+                f"La configuración de cobro para '{persona}' en 'metodos_pago' debe ser un objeto JSON."
+            )
+
+        claves_desconocidas = set(item.keys()) - CAMPOS_METODO_PAGO_PERMITIDOS
+        if claves_desconocidas:
+            ordenadas = ", ".join(sorted(claves_desconocidas))
+            permitidas = ", ".join(sorted(CAMPOS_METODO_PAGO_PERMITIDOS))
+            raise ExpenseValidationError(
+                f"Campos desconocidos en metodos_pago['{persona}']: {ordenadas}. "
+                f"Campos válidos: {permitidas}."
+            )
+
+        if "metodo" not in item:
+            raise ExpenseValidationError(
+                f"Falta el campo obligatorio 'metodo' en metodos_pago['{persona}']."
+            )
+
+        resultado[persona] = validar_metodo_pago(
+            PaymentInfo(
+                metodo=item["metodo"],
+                banco=item.get("banco"),
+                cuenta=item.get("cuenta"),
+            ),
+            f"metodos_pago['{persona}']",
+        )
+    return resultado
+
+
+def parsear_json_texto(
+    contenido: str,
+) -> tuple[list[str] | None, list[Expense], dict[str, PaymentInfo]]:
     try:
         datos = json.loads(contenido, parse_float=Decimal)
     except json.JSONDecodeError as exc:
@@ -78,40 +128,50 @@ def parsear_json_texto(contenido: str) -> tuple[list[str] | None, list[Expense]]
             f"Archivo JSON inválido en línea {exc.lineno}, columna {exc.colno}: {exc.msg}."
         ) from exc
 
-    if isinstance(datos, list):
-        gastos_raw = datos
-        participantes: list[str] | None = None
-    elif isinstance(datos, dict):
-        claves_extra = set(datos.keys()) - CAMPOS_RAIZ_PERMITIDOS
-        if claves_extra:
-            ordenadas = ", ".join(sorted(claves_extra))
-            permitidas = ", ".join(sorted(CAMPOS_RAIZ_PERMITIDOS))
-            raise ExpenseValidationError(
-                f"Campos desconocidos en la raíz del JSON: {ordenadas}. Campos válidos: {permitidas}."
-            )
-        moneda = datos.get("moneda", MONEDA_MXN)
-        if not isinstance(moneda, str) or moneda.strip().upper() != MONEDA_MXN:
-            raise ExpenseValidationError(
-                f"Moneda no soportada: {moneda!r}. Solo se admite '{MONEDA_MXN}'."
-            )
-        if "gastos" not in datos or not isinstance(datos["gastos"], list):
-            raise ExpenseValidationError("El JSON debe incluir una lista en el campo 'gastos'.")
-        gastos_raw = datos["gastos"]
-        if "participantes" in datos and datos["participantes"] is not None:
-            participantes = list(_validar_lista_nombres(datos["participantes"], "participantes"))
-        else:
-            participantes = None
+    if not isinstance(datos, dict):
+        raise ExpenseValidationError(
+            "La raíz del JSON debe ser un objeto con los campos 'gastos' y 'metodos_pago'."
+        )
+
+    claves_extra = set(datos.keys()) - CAMPOS_RAIZ_PERMITIDOS
+    if claves_extra:
+        ordenadas = ", ".join(sorted(claves_extra))
+        permitidas = ", ".join(sorted(CAMPOS_RAIZ_PERMITIDOS))
+        raise ExpenseValidationError(
+            f"Campos desconocidos en la raíz del JSON: {ordenadas}. Campos válidos: {permitidas}."
+        )
+
+    moneda = datos.get("moneda", MONEDA_MXN)
+    if not isinstance(moneda, str) or moneda.strip().upper() != MONEDA_MXN:
+        raise ExpenseValidationError(
+            f"Moneda no soportada: {moneda!r}. Solo se admite '{MONEDA_MXN}'."
+        )
+
+    if "gastos" not in datos or not isinstance(datos["gastos"], list):
+        raise ExpenseValidationError("El JSON debe incluir una lista en el campo 'gastos'.")
+    gastos_raw = datos["gastos"]
+
+    if "metodos_pago" not in datos:
+        raise ExpenseValidationError("El JSON debe incluir el campo obligatorio 'metodos_pago'.")
+    metodos_pago = _parsear_metodos_pago_dict(datos["metodos_pago"])
+
+    if "participantes" in datos and datos["participantes"] is not None:
+        participantes: list[str] | None = list(
+            _validar_lista_nombres(datos["participantes"], "participantes")
+        )
     else:
-        raise ExpenseValidationError("La raíz del JSON debe ser un objeto o una lista de gastos.")
+        participantes = None
 
     if not gastos_raw:
         raise ExpenseValidationError("La lista 'gastos' debe contener al menos un gasto.")
 
     gastos = [_parsear_gasto_dict(item, idx) for idx, item in enumerate(gastos_raw, start=1)]
-    return participantes, gastos
+    return participantes, gastos, metodos_pago
 
 
-def cargar_desde_archivo_json(ruta: str | Path, stdin_texto: str | None = None) -> tuple[list[str] | None, list[Expense]]:
+def cargar_desde_archivo_json(
+    ruta: str | Path, stdin_texto: str | None = None
+) -> tuple[list[str] | None, list[Expense], dict[str, PaymentInfo]]:
     if str(ruta) == "-":
         if stdin_texto is None:
             raise ExpenseValidationError("No se recibió contenido por la entrada estándar (stdin).")
@@ -188,10 +248,57 @@ def parsear_gasto_cli(expresion: str, indice: int) -> Expense:
     )
 
 
+def parsear_cobro_cli(expresion: str, indice: int) -> tuple[str, PaymentInfo]:
+    partes = expresion.split(":")
+    if len(partes) < 2:
+        raise ExpenseValidationError(
+            f"Formato inválido en --cobro #{indice} ({expresion!r}). "
+            "Use 'Persona:efectivo' o 'Persona:transferencia|ambos:Banco:CLABE18'."
+        )
+
+    persona = partes[0].strip()
+    if not persona:
+        raise ExpenseValidationError(
+            f"El nombre del participante no puede estar vacío en --cobro #{indice}."
+        )
+
+    metodo = partes[1].strip().lower()
+    if metodo not in METODOS_PAGO_VALIDOS:
+        opciones = ", ".join(METODOS_PAGO_VALIDOS)
+        raise ExpenseValidationError(
+            f"Método de cobro inválido en --cobro #{indice}: {partes[1].strip()!r}. "
+            f"Opciones válidas: {opciones}."
+        )
+
+    if metodo == "efectivo":
+        if len(partes) != 2:
+            raise ExpenseValidationError(
+                f"Formato inválido en --cobro #{indice} ({expresion!r}). "
+                "Para 'efectivo' use exactamente 'Persona:efectivo' sin banco ni cuenta."
+            )
+        return persona, validar_metodo_pago(
+            PaymentInfo(metodo="efectivo"), f"--cobro #{indice} ({persona})"
+        )
+
+    if len(partes) != 4:
+        raise ExpenseValidationError(
+            f"Formato inválido en --cobro #{indice} ({expresion!r}). "
+            f"Para '{metodo}' use 'Persona:{metodo}:Banco:CLABE18'."
+        )
+
+    banco = partes[2].strip()
+    cuenta = partes[3].strip()
+    return persona, validar_metodo_pago(
+        PaymentInfo(metodo=metodo, banco=banco, cuenta=cuenta),
+        f"--cobro #{indice} ({persona})",
+    )
+
+
 def parsear_argumentos_cli(
     participantes_raw: Sequence[str] | None,
     gastos_raw: Sequence[str] | None,
-) -> tuple[list[str] | None, list[Expense]]:
+    cobros_raw: Sequence[str] | None = None,
+) -> tuple[list[str] | None, list[Expense], dict[str, PaymentInfo]]:
     participantes: list[str] | None = None
     if participantes_raw:
         acumulados: list[str] = []
@@ -202,5 +309,20 @@ def parsear_argumentos_cli(
     if not gastos_raw:
         raise ExpenseValidationError("Debe indicar al menos un gasto mediante --gasto / -g.")
 
+    if not cobros_raw:
+        raise ExpenseValidationError(
+            "Debe indicar el método de cobro de cada participante mediante --cobro / -c."
+        )
+
     gastos = [parsear_gasto_cli(exp, idx) for idx, exp in enumerate(gastos_raw, start=1)]
-    return participantes, gastos
+
+    metodos_pago: dict[str, PaymentInfo] = {}
+    for idx, exp in enumerate(cobros_raw, start=1):
+        persona, info = parsear_cobro_cli(exp, idx)
+        if persona in metodos_pago:
+            raise ExpenseValidationError(
+                f"Método de cobro duplicado para '{persona}' en --cobro."
+            )
+        metodos_pago[persona] = info
+
+    return participantes, gastos, metodos_pago

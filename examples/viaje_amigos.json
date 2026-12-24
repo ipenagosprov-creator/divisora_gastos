@@ -1,6 +1,26 @@
 {
   "moneda": "MXN",
   "participantes": ["Ana", "Luis", "Carlos", "Sofía"],
+  "metodos_pago": {
+    "Ana": {
+      "metodo": "ambos",
+      "banco": "BBVA",
+      "cuenta": "012180001234567890"
+    },
+    "Luis": {
+      "metodo": "transferencia",
+      "banco": "Banorte",
+      "cuenta": "072180009876543210"
+    },
+    "Carlos": {
+      "metodo": "efectivo"
+    },
+    "Sofía": {
+      "metodo": "transferencia",
+      "banco": "Santander",
+      "cuenta": "014180005555666677"
+    }
+  },
   "gastos": [
     {
       "concepto": "Cena de tacos",

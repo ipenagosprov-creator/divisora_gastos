@@ -1,7 +1,7 @@
 import json
 from decimal import Decimal
 
-from .models import PersonSummary, SettlementResult
+from .models import PersonSummary, SettlementResult, Transfer
 
 
 def formatear_mxn(monto: Decimal, con_signo: bool = False) -> str:
@@ -21,6 +21,20 @@ def _etiqueta_estado(resumen: PersonSummary) -> str:
     if resumen.estado == "debe_pagar":
         return f"Debe pagar {formatear_mxn(abs(resumen.saldo_neto))}"
     return "Al corriente ($0.00 MXN)"
+
+
+def _detalle_cobro_transferencia(transferencia: Transfer) -> str:
+    if transferencia.metodo_pago == "efectivo":
+        return "Método: Efectivo"
+    if transferencia.metodo_pago == "transferencia":
+        return (
+            f"Método: Transferencia bancaria | Banco: {transferencia.banco} | "
+            f"Cuenta (CLABE): {transferencia.cuenta}"
+        )
+    return (
+        f"Método: Efectivo o transferencia bancaria | Banco: {transferencia.banco} | "
+        f"Cuenta (CLABE): {transferencia.cuenta}"
+    )
 
 
 def formatear_reporte_texto(resultado: SettlementResult) -> str:
@@ -107,6 +121,7 @@ def formatear_reporte_texto(resultado: SettlementResult) -> str:
     else:
         for t in resultado.transferencias:
             lineas.append(f"  -> {t.de} le paga a {t.para}: {formatear_mxn(t.monto)}")
+            lineas.append(f"     {_detalle_cobro_transferencia(t)}")
 
     return "\n".join(lineas)
 
@@ -119,6 +134,14 @@ def resultado_a_dict(resultado: SettlementResult) -> dict[str, object]:
     return {
         "moneda": resultado.moneda,
         "participantes": list(resultado.participantes),
+        "metodos_pago": {
+            persona: {
+                "metodo": info.metodo,
+                "banco": info.banco,
+                "cuenta": info.cuenta,
+            }
+            for persona, info in resultado.metodos_pago.items()
+        },
         "total_gastos": _decimal_a_numero(resultado.total_gastos),
         "cuadra": resultado.cuadra,
         "desglose_gastos": [
@@ -144,6 +167,9 @@ def resultado_a_dict(resultado: SettlementResult) -> dict[str, object]:
                 "le_corresponde": _decimal_a_numero(p.le_corresponde),
                 "saldo_neto": _decimal_a_numero(p.saldo_neto),
                 "estado": p.estado,
+                "metodo_pago": p.metodo_pago,
+                "banco": p.banco,
+                "cuenta": p.cuenta,
             }
             for p in resultado.resumen_personas
         ],
@@ -152,6 +178,9 @@ def resultado_a_dict(resultado: SettlementResult) -> dict[str, object]:
                 "de": t.de,
                 "para": t.para,
                 "monto": _decimal_a_numero(t.monto),
+                "metodo_pago": t.metodo_pago,
+                "banco": t.banco,
+                "cuenta": t.cuenta,
             }
             for t in resultado.transferencias
         ],

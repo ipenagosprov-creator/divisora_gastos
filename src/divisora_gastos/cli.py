@@ -16,8 +16,11 @@ def construir_parser() -> argparse.ArgumentParser:
         "Ejemplos de uso:\n"
         "  divisora-gastos -f examples/viaje_amigos.json\n"
         "  divisora-gastos -f examples/viaje_amigos.json --json\n"
-        '  divisora-gastos -p "Ana,Luis,Carlos" -g "Ana:100:Tacos" -g "Luis:90:Uber:sin=Carlos"\n'
-        '  divisora-gastos -g "Ana:300:Cena:entre=Ana,Luis,Carlos" --json\n'
+        '  divisora-gastos -p "Ana,Luis,Carlos" '
+        '-c "Ana:ambos:BBVA:012180001234567890" -c "Luis:efectivo" -c "Carlos:efectivo" '
+        '-g "Ana:100:Tacos" -g "Luis:90:Uber:sin=Carlos"\n'
+        '  divisora-gastos -g "Ana:300:Cena:entre=Ana,Luis" '
+        '-c "Ana:transferencia:Banorte:072180009876543210" -c "Luis:efectivo" --json\n'
     )
     parser = argparse.ArgumentParser(
         prog="divisora-gastos",
@@ -56,6 +59,16 @@ def construir_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "-c",
+        "--cobro",
+        action="append",
+        dest="cobros",
+        help=(
+            "Preferencia de cobro por participante en formato 'Persona:efectivo' o "
+            "'Persona:transferencia|ambos:Banco:CLABE18'. Obligatorio para cada participante."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="salida_json",
@@ -90,23 +103,32 @@ def ejecutar(argv: Sequence[str] | None = None, stdin_texto: str | None = None) 
 
     try:
         if ruta_json:
-            if args.gastos or args.participantes:
+            if args.gastos or args.participantes or args.cobros:
                 raise ExpenseValidationError(
-                    "No combine un archivo JSON (--archivo) con argumentos de consola (--gasto / --participantes)."
+                    "No combine un archivo JSON (--archivo) con argumentos de consola "
+                    "(--gasto / --participantes / --cobro)."
                 )
             texto_stdin = stdin_texto if stdin_texto is not None else (sys.stdin.read() if ruta_json == "-" else None)
-            participantes, gastos = cargar_desde_archivo_json(ruta_json, stdin_texto=texto_stdin)
-        elif args.gastos:
-            participantes, gastos = parsear_argumentos_cli(args.participantes, args.gastos)
+            participantes, gastos, metodos_pago = cargar_desde_archivo_json(
+                ruta_json, stdin_texto=texto_stdin
+            )
+        elif args.gastos or args.participantes or args.cobros:
+            participantes, gastos, metodos_pago = parsear_argumentos_cli(
+                args.participantes, args.gastos, args.cobros
+            )
         else:
             parser.print_usage(sys.stderr)
             print(
-                "Error: Debe proporcionar un archivo JSON (-f ruta.json) o al menos un gasto (-g ...).",
+                "Error: Debe proporcionar un archivo JSON (-f ruta.json) o al menos un gasto (-g ...) con sus métodos de cobro (-c ...).",
                 file=sys.stderr,
             )
             return CODIGO_ERROR_VALIDACION
 
-        resultado = calcular_division(gastos=gastos, participantes=participantes)
+        resultado = calcular_division(
+            gastos=gastos,
+            participantes=participantes,
+            metodos_pago=metodos_pago,
+        )
     except ExpenseValidationError as exc:
         print(f"Error de validación: {exc}", file=sys.stderr)
         return CODIGO_ERROR_VALIDACION

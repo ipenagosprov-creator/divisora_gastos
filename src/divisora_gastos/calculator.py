@@ -1,10 +1,12 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 
 from .models import (
+    METODOS_PAGO_VALIDOS,
     Expense,
     ExpenseBreakdown,
     ExpenseValidationError,
+    PaymentInfo,
     PersonSummary,
     SettlementResult,
     Transfer,
@@ -12,6 +14,7 @@ from .models import (
 
 CENTAVO = Decimal("0.01")
 MONEDA_MXN = "MXN"
+LONGITUD_CLABE = 18
 
 
 def normalizar_monto(valor: Decimal | int | str) -> Decimal:
@@ -118,8 +121,84 @@ def _resolver_participantes_grupo(
     return inferidos
 
 
+def validar_metodo_pago(info: PaymentInfo, contexto: str) -> PaymentInfo:
+    if not isinstance(info, PaymentInfo):
+        raise ExpenseValidationError(f"Datos de cobro inválidos en {contexto}.")
+    if not isinstance(info.metodo, str):
+        raise ExpenseValidationError(f"El método de pago en {contexto} debe ser texto.")
+
+    metodo = info.metodo.strip().lower()
+    if metodo not in METODOS_PAGO_VALIDOS:
+        opciones = ", ".join(METODOS_PAGO_VALIDOS)
+        raise ExpenseValidationError(
+            f"Método de pago inválido en {contexto}: {info.metodo!r}. Opciones válidas: {opciones}."
+        )
+
+    if info.banco is not None and not isinstance(info.banco, str):
+        raise ExpenseValidationError(f"El banco en {contexto} debe ser texto.")
+    if info.cuenta is not None and not isinstance(info.cuenta, str):
+        raise ExpenseValidationError(
+            f"La cuenta (CLABE) en {contexto} debe ser una cadena de {LONGITUD_CLABE} dígitos numéricos."
+        )
+
+    banco_limpio = info.banco.strip() if info.banco is not None else ""
+    cuenta_limpia = info.cuenta.strip() if info.cuenta is not None else ""
+
+    if metodo == "efectivo":
+        if banco_limpio or cuenta_limpia:
+            raise ExpenseValidationError(
+                f"En {contexto}, el método 'efectivo' no debe incluir banco ni cuenta bancaria."
+            )
+        return PaymentInfo(metodo="efectivo", banco=None, cuenta=None)
+
+    if not banco_limpio:
+        raise ExpenseValidationError(
+            f"En {contexto}, el método '{metodo}' requiere especificar un nombre de banco no vacío."
+        )
+    if len(cuenta_limpia) != LONGITUD_CLABE or not (cuenta_limpia.isascii() and cuenta_limpia.isdigit()):
+        raise ExpenseValidationError(
+            f"En {contexto}, la cuenta para '{metodo}' debe ser una CLABE interbancaria de exactamente "
+            f"{LONGITUD_CLABE} dígitos numéricos (recibido: {info.cuenta!r})."
+        )
+    return PaymentInfo(metodo=metodo, banco=banco_limpio, cuenta=cuenta_limpia)
+
+
+def _resolver_metodos_pago(
+    grupo: Sequence[str],
+    metodos_pago: Mapping[str, PaymentInfo] | None,
+) -> dict[str, PaymentInfo]:
+    if not isinstance(metodos_pago, Mapping) or not metodos_pago:
+        raise ExpenseValidationError(
+            "Debe especificar el método de pago para todos los participantes."
+        )
+
+    normalizados: dict[str, PaymentInfo] = {}
+    for nombre_raw, info in metodos_pago.items():
+        nombre = _limpiar_nombre(nombre_raw, "metodos_pago")
+        if nombre in normalizados:
+            raise ExpenseValidationError(f"Método de pago duplicado para '{nombre}'.")
+        normalizados[nombre] = validar_metodo_pago(info, f"metodos_pago ({nombre})")
+
+    conjunto_grupo = set(grupo)
+    for nombre in normalizados:
+        if nombre not in conjunto_grupo:
+            raise ExpenseValidationError(
+                f"La persona '{nombre}' en métodos de pago no pertenece al grupo de participantes."
+            )
+
+    faltantes = [persona for persona in grupo if persona not in normalizados]
+    if faltantes:
+        raise ExpenseValidationError(
+            f"Falta especificar el método de pago para: {', '.join(faltantes)}."
+        )
+
+    return {persona: normalizados[persona] for persona in grupo}
+
+
 def _calcular_transferencias(
-    grupo: Sequence[str], saldos_centavos: dict[str, int]
+    grupo: Sequence[str],
+    saldos_centavos: dict[str, int],
+    metodos_pago: Mapping[str, PaymentInfo],
 ) -> tuple[Transfer, ...]:
     orden_indice = {nombre: idx for idx, nombre in enumerate(grupo)}
     deudores = [
@@ -141,12 +220,17 @@ def _calcular_transferencias(
         deudor = deudores[0]
         acreedor = acreedores[0]
         pago_centavos = min(deudor[2], acreedor[2])
+        acreedor_nombre = acreedor[1]
+        cobro_acreedor = metodos_pago[acreedor_nombre]
 
         transferencias.append(
             Transfer(
                 de=deudor[1],
-                para=acreedor[1],
+                para=acreedor_nombre,
                 monto=_de_centavos(pago_centavos),
+                metodo_pago=cobro_acreedor.metodo,
+                banco=cobro_acreedor.banco,
+                cuenta=cobro_acreedor.cuenta,
             )
         )
 
@@ -164,11 +248,13 @@ def _calcular_transferencias(
 def calcular_division(
     gastos: Sequence[Expense],
     participantes: Sequence[str] | None = None,
+    metodos_pago: Mapping[str, PaymentInfo] | None = None,
 ) -> SettlementResult:
     if not gastos and not participantes:
         raise ExpenseValidationError("Debe proporcionar al menos un gasto o una lista de participantes.")
 
     grupo = _resolver_participantes_grupo(gastos, participantes)
+    metodos_resueltos = _resolver_metodos_pago(grupo, metodos_pago)
     pagado_centavos = {persona: 0 for persona in grupo}
     corresponde_centavos = {persona: 0 for persona in grupo}
     desglose: list[ExpenseBreakdown] = []
@@ -258,15 +344,19 @@ def calcular_division(
             pagado=_de_centavos(pagado_centavos[persona]),
             le_corresponde=_de_centavos(corresponde_centavos[persona]),
             saldo_neto=_de_centavos(saldos_centavos[persona]),
+            metodo_pago=metodos_resueltos[persona].metodo,
+            banco=metodos_resueltos[persona].banco,
+            cuenta=metodos_resueltos[persona].cuenta,
         )
         for persona in grupo
     )
 
-    transferencias = _calcular_transferencias(grupo, saldos_centavos)
+    transferencias = _calcular_transferencias(grupo, saldos_centavos, metodos_resueltos)
 
     return SettlementResult(
         moneda=MONEDA_MXN,
         participantes=tuple(grupo),
+        metodos_pago=metodos_resueltos,
         total_gastos=_de_centavos(total_gastos_centavos),
         cuadra=cuadra,
         desglose_gastos=tuple(desglose),

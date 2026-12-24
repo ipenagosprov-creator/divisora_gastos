@@ -1,7 +1,7 @@
 {
   "ok": true,
   "python": "3.14.3",
-  "pruebas": 13,
+  "pruebas": 16,
   "fallos": [],
   "errores": [],
   "omitidas": []
