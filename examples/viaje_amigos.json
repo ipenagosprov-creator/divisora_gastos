@@ -1,0 +1,23 @@
+{
+  "moneda": "MXN",
+  "participantes": ["Ana", "Luis", "Carlos", "Sofía"],
+  "gastos": [
+    {
+      "concepto": "Cena de tacos",
+      "pagado_por": "Ana",
+      "monto": 600.00
+    },
+    {
+      "concepto": "Uber al aeropuerto",
+      "pagado_por": "Luis",
+      "monto": 100.00,
+      "excluir": ["Sofía"]
+    },
+    {
+      "concepto": "Café y pan dulce",
+      "pagado_por": "Carlos",
+      "monto": 250.00,
+      "participantes": ["Ana", "Carlos"]
+    }
+  ]
+}
